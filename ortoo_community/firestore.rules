@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    match /profiles/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 50;
+    }
+
+    match /directChats/{chatId} {
+      function participant(data) {
+        return signedIn() && request.auth.uid in data.members;
+      }
+
+      allow read: if participant(resource.data);
+      allow create: if participant(request.resource.data)
+        && request.resource.data.keys().hasOnly(['members', 'sender', 'accepted'])
+        && request.resource.data.members is list
+        && request.resource.data.members.size() == 2
+        && request.resource.data.members[0] is string
+        && request.resource.data.members[1] is string
+        && request.resource.data.members[0] != request.resource.data.members[1]
+        && (chatId == request.resource.data.members[0] + '_' + request.resource.data.members[1]
+          || chatId == request.resource.data.members[1] + '_' + request.resource.data.members[0])
+        && exists(/databases/$(database)/documents/profiles/$(request.resource.data.members[0]))
+        && exists(/databases/$(database)/documents/profiles/$(request.resource.data.members[1]))
+        && request.resource.data.sender == request.auth.uid
+        && request.resource.data.accepted == false;
+      allow update: if participant(resource.data)
+        && resource.data.sender != request.auth.uid
+        && resource.data.accepted == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accepted'])
+        && request.resource.data.accepted == true;
+      allow delete: if participant(resource.data)
+        && resource.data.sender == request.auth.uid
+        && resource.data.accepted == false;
+
+      match /messages/{messageId} {
+        function hasAcceptedChat() {
+          let chat = get(/databases/$(database)/documents/directChats/$(chatId)).data;
+          return participant(chat) && chat.accepted == true;
+        }
+
+        allow read: if signedIn() && hasAcceptedChat();
+        allow create: if signedIn() && hasAcceptedChat()
+          && request.resource.data.keys().hasOnly(['sender', 'text', 'sentAt'])
+          && request.resource.data.sender == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.sentAt == request.time;
+      }
+    }
+  }
+}
